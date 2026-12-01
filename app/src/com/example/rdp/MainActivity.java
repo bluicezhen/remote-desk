@@ -1,0 +1,511 @@
+package com.example.rdp;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.hardware.display.DisplayManager;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import java.util.Locale;
+
+import com.freerdp.freerdpcore.services.LibFreeRDP;
+
+/**
+ * 主界面：连接配置 + 触控板。
+ * 远程桌面画面由 DesktopPresentation 呈现在外接屏上。
+ */
+public class MainActivity extends Activity implements DisplayManager.DisplayListener {
+
+    private static final String TAG = "RDP";
+
+    /** 调试开关：仅用于无外接屏时验证协议栈。正式使用不应开启。 */
+    private static final boolean DEBUG_ALLOW_HEADLESS = true;
+
+    private DisplayManager displayManager;
+    private RemoteSession session;
+    private DesktopPresentation presentation;
+    private int secondaryDisplayId = Display.INVALID_DISPLAY;
+
+    private TextView statusView;
+    private EditText hostInput;
+    private EditText portInput;
+    private EditText userInput;
+    private EditText passInput;
+    private TextView sensLabel;
+    private SeekBar sensBar;
+    private Button connectButton;
+    private Button disconnectButton;
+    private TouchPadView padView;
+
+    private float sensitivity = 1.8f;
+    private boolean allowHeadless = false;
+
+    private final TouchPadView.Host padHost = new TouchPadView.Host() {
+        @Override
+        public RemoteSession session() {
+            return session;
+        }
+
+        @Override
+        public void onCursorMoved() {
+            if (presentation != null) presentation.refreshCursor();
+        }
+
+        @Override
+        public void onCursorPulse() {
+            if (presentation != null) presentation.pulseCursor();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        session = new RemoteSession(this);
+        session.setCallback(new SessionCallback());
+
+        buildUi();
+        loadConfig();
+        applyIntentExtras();
+
+        dumpDisplays();
+        probeNative();
+        updateSecondaryDisplayState();
+
+        displayManager.registerDisplayListener(this, null);
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private void buildUi() {
+        ScrollView root = new ScrollView(this);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        statusView = new TextView(this);
+        statusView.setTextSize(13);
+        statusView.setTextColor(0xFF44DD88);
+        statusView.setText("就绪");
+
+        hostInput = field("主机地址（VPN 内网 IP 或域名）", false);
+        portInput = field("端口", false);
+        userInput = field("用户名", false);
+        passInput = field("密码（仅本次连接使用，不保存）", true);
+
+        sensLabel = new TextView(this);
+        sensLabel.setTextSize(12);
+        sensLabel.setText(String.format(Locale.US, "灵敏度 %.1fx", sensitivity));
+
+        sensBar = new SeekBar(this);
+        sensBar.setMax(35);
+        sensBar.setProgress(sensToProgress(sensitivity));
+        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                sensitivity = 0.5f + progress * 0.1f;
+                sensLabel.setText(String.format(Locale.US, "灵敏度 %.1fx", sensitivity));
+                if (padView != null) padView.setSensitivity(sensitivity);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+
+        connectButton = new Button(this);
+        connectButton.setText("连接远程桌面");
+        connectButton.setOnClickListener(v -> startConnection());
+
+        disconnectButton = new Button(this);
+        disconnectButton.setText("断开");
+        disconnectButton.setOnClickListener(v -> stopConnection("已断开"));
+
+        Button leftClick = new Button(this);
+        leftClick.setText("左键");
+        leftClick.setOnClickListener(v -> clickButton(LibFreeRDP.PTRFLAGS_LBUTTON));
+
+        Button rightClick = new Button(this);
+        rightClick.setText("右键");
+        rightClick.setOnClickListener(v -> clickButton(LibFreeRDP.PTRFLAGS_RBUTTON));
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.addView(leftClick,
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        buttons.addView(rightClick,
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        padView = new TouchPadView(this, padHost);
+        padView.setSensitivity(sensitivity);
+
+        column.addView(statusView);
+        column.addView(hostInput);
+        column.addView(portInput);
+        column.addView(userInput);
+        column.addView(passInput);
+        column.addView(sensLabel);
+        column.addView(sensBar);
+        column.addView(connectButton);
+        column.addView(disconnectButton);
+        column.addView(buttons);
+        column.addView(padView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
+
+        root.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        root.addView(column);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top;
+            int bottom;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, top, 0, bottom);
+            return WindowInsets.CONSUMED;
+        });
+
+        setContentView(root);
+        root.requestApplyInsets();
+    }
+
+    private EditText field(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setTextSize(14);
+        if (password) {
+            e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        }
+        return e;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private int sensToProgress(float s) {
+        return Math.max(0, Math.min(35, Math.round((s - 0.5f) * 10f)));
+    }
+
+    private void loadConfig() {
+        hostInput.setText(AppConfig.host(this));
+        portInput.setText(String.valueOf(AppConfig.port(this)));
+        userInput.setText(AppConfig.user(this));
+        sensitivity = AppConfig.sensitivity(this);
+        sensBar.setProgress(sensToProgress(sensitivity));
+        sensLabel.setText(String.format(Locale.US, "灵敏度 %.1fx", sensitivity));
+        padView.setSensitivity(sensitivity);
+    }
+
+    private void saveConfig() {
+        int port;
+        try {
+            port = Integer.parseInt(portInput.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            port = 3389;
+        }
+        AppConfig.save(this, hostInput.getText().toString().trim(), port,
+                userInput.getText().toString().trim(), sensitivity);
+    }
+
+    /** 调试用：am start ... --es host 1.2.3.4 --ez allowheadless true */
+    private void applyIntentExtras() {
+        Intent intent = getIntent();
+        if (intent == null) return;
+        String host = intent.getStringExtra("host");
+        String port = intent.getStringExtra("port");
+        String user = intent.getStringExtra("user");
+        if (host != null) hostInput.setText(host);
+        if (port != null) portInput.setText(port);
+        if (user != null) userInput.setText(user);
+        allowHeadless = DEBUG_ALLOW_HEADLESS && intent.getBooleanExtra("allowheadless", false);
+    }
+
+    // ------------------------------------------------------------- 显示
+
+    private Display findSecondaryDisplay() {
+        for (Display d : displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+            if (d.getDisplayId() != Display.DEFAULT_DISPLAY) return d;
+        }
+        for (Display d : displayManager.getDisplays()) {
+            if (d.getDisplayId() != Display.DEFAULT_DISPLAY) return d;
+        }
+        return null;
+    }
+
+    private void dumpDisplays() {
+        for (Display d : displayManager.getDisplays()) {
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            d.getMetrics(m);
+            Log.i(TAG, "display #" + d.getDisplayId() + " \"" + d.getName() + "\" "
+                    + m.widthPixels + "x" + m.heightPixels + " " + m.densityDpi + "dpi"
+                    + " presentation=" + ((d.getFlags() & Display.FLAG_PRESENTATION) != 0));
+        }
+    }
+
+    private void probeNative() {
+        try {
+            String ver = LibFreeRDP.freerdp_get_version();
+            boolean h264 = LibFreeRDP.freerdp_has_h264();
+            Log.i(TAG, "native OK: freerdp=" + ver + " h264=" + h264);
+            setStatus("FreeRDP " + ver + (h264 ? "" : "（无 H.264）"));
+        } catch (Throwable t) {
+            Log.e(TAG, "native load FAILED", t);
+            setStatus("原生库加载失败：" + t);
+        }
+    }
+
+    private void updateSecondaryDisplayState() {
+        Display d = findSecondaryDisplay();
+        if (d == null) {
+            secondaryDisplayId = Display.INVALID_DISPLAY;
+            if (!allowHeadless) setStatus("未检测到外接屏幕，请先连接 AR 眼镜或显示器");
+        } else {
+            secondaryDisplayId = d.getDisplayId();
+            Log.i(TAG, "secondary display id=" + secondaryDisplayId);
+        }
+    }
+
+    // ------------------------------------------------------------- 连接
+
+    private void startConnection() {
+        if (session.getState() != RemoteSession.State.IDLE) {
+            setStatus("已在连接中或已连接");
+            return;
+        }
+        updateSecondaryDisplayState();
+
+        String host = hostInput.getText().toString().trim();
+        String user = userInput.getText().toString().trim();
+        String pass = passInput.getText().toString();
+
+        if (host.isEmpty() || user.isEmpty()) {
+            setStatus("请填写主机地址和用户名");
+            return;
+        }
+        int port;
+        try {
+            port = Integer.parseInt(portInput.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            setStatus("端口格式不正确");
+            return;
+        }
+
+        Display target = findSecondaryDisplay();
+        if (target == null && !allowHeadless) {
+            setStatus("外接屏已断开，无法建立会话");
+            return;
+        }
+
+        presentation = target == null ? null
+                : new DesktopPresentation(this, target, session);
+        if (presentation != null) {
+            try {
+                presentation.show();
+            } catch (Throwable t) {
+                Log.e(TAG, "presentation show failed", t);
+                presentation = null;
+                setStatus("无法在外接屏上创建画面：" + t.getMessage());
+                return;
+            }
+        }
+
+        saveConfig();
+        session.connect(host, port, user, pass, 1920, 1080);
+    }
+
+    private void stopConnection(String reason) {
+        releasePointerCapture();
+        DesktopPresentation p = presentation;
+        presentation = null;
+        if (p != null) {
+            try {
+                p.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        passInput.setText("");   // 密码不留在内存/界面
+        setStatus(reason);
+        new Thread(session::disconnect, "rdp-stop").start();
+    }
+
+    private void releasePointerCapture() {
+        try {
+            if (padView != null && padView.hasPointerCapture()) {
+                padView.releasePointerCapture();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clickButton(int flag) {
+        if (!session.acceptsInput()) return;
+        session.button(flag, true);
+        session.button(flag, false);
+        if (presentation != null) presentation.pulseCursor();
+    }
+
+    private void setStatus(String s) {
+        statusView.setText(s);
+        Log.i(TAG, "status: " + s);
+    }
+
+    private void hideImeAndDropFocus() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            View focus = getCurrentFocus();
+            if (focus != null) {
+                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+                focus.clearFocus();
+            }
+            if (padView != null) {
+                boolean ok = padView.requestFocus();
+                Log.i(TAG, "padView.requestFocus() = " + ok
+                        + ", currentFocus=" + getCurrentFocus());
+                // 有时首次 requestFocus 会失败（窗口焦点尚未稳定），延迟再试一次
+                padView.postDelayed(() -> {
+                    boolean retry = padView.requestFocus();
+                    Log.i(TAG, "padView.requestFocus() retry = " + retry
+                            + ", currentFocus=" + getCurrentFocus());
+                }, 500);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "hideIme failed", t);
+        }
+    }
+
+    // ------------------------------------------------------- 会话回调
+
+    private class SessionCallback implements RemoteSession.Callback {
+
+        @Override
+        public void onStateChanged(RemoteSession.State state) {
+            boolean idle = state == RemoteSession.State.IDLE;
+            connectButton.setEnabled(idle);
+            disconnectButton.setEnabled(!idle);
+            passInput.setEnabled(idle);
+            hostInput.setEnabled(idle);
+            portInput.setEnabled(idle);
+            userInput.setEnabled(idle);
+        }
+
+        @Override
+        public void onStatus(String text) {
+            setStatus(text);
+        }
+
+        @Override
+        public void onConnected(int width, int height) {
+            setStatus("已连接 " + width + "x" + height + "，触控板可用");
+            hideImeAndDropFocus();
+            padView.resetPointer(width, height);
+            if (presentation != null) presentation.refreshCursor();
+            try {
+                padView.requestPointerCapture();
+                Log.i(TAG, "pointer capture requested");
+            } catch (Throwable t) {
+                Log.w(TAG, "requestPointerCapture failed", t);
+            }
+        }
+
+        @Override
+        public void onSessionEnded(String reason) {
+            releasePointerCapture();
+            DesktopPresentation p = presentation;
+            presentation = null;
+            if (p != null) {
+                try {
+                    p.dismiss();
+                } catch (Throwable ignored) {
+                }
+            }
+            setStatus(reason);
+        }
+
+        @Override
+        public void onFrameDirty(int x, int y, int width, int height) {
+            if (presentation != null) presentation.refreshRect(x, y, width, height);
+        }
+    }
+
+    // ------------------------------------------------------- 显示事件
+
+    @Override
+    public void onDisplayAdded(int displayId) {
+        Log.i(TAG, "onDisplayAdded " + displayId);
+        dumpDisplays();
+        updateSecondaryDisplayState();
+    }
+
+    @Override
+    public void onDisplayRemoved(int displayId) {
+        Log.i(TAG, "onDisplayRemoved " + displayId);
+        if (displayId == secondaryDisplayId) {
+            secondaryDisplayId = Display.INVALID_DISPLAY;
+            if (session.getState() != RemoteSession.State.IDLE) {
+                stopConnection("外接屏已断开，会话已结束");
+            } else {
+                setStatus("外接屏已断开");
+            }
+        }
+        dumpDisplays();
+    }
+
+    @Override
+    public void onDisplayChanged(int displayId) {
+        Log.i(TAG, "onDisplayChanged " + displayId);
+    }
+
+    // --------------------------------------------------------- 实体键盘
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // 连接期间所有实体按键一律转发给远程桌面。
+        // 不能判断焦点是否为 EditText —— 连接后焦点常常仍停在密码框上。
+        if (session.acceptsInput()) {
+            int action = event.getAction();
+            if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                session.sendKey(event.getKeyCode(), action == KeyEvent.ACTION_DOWN);
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        displayManager.unregisterDisplayListener(this);
+        releasePointerCapture();
+        if (presentation != null) {
+            try {
+                presentation.dismiss();
+            } catch (Throwable ignored) {
+            }
+            presentation = null;
+        }
+        new Thread(session::disconnect, "rdp-destroy").start();
+        super.onDestroy();
+    }
+}

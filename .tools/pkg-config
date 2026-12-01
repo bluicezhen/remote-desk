@@ -1,0 +1,11 @@
+#!/bin/bash
+# 最小 pkg-config 替代品。
+# 所有外部依赖均由 FreeRDP superbuild 通过 CMAKE_PREFIX_PATH 提供，
+# 这里只需让 find_package(PkgConfig) 成功，模块探测一律返回"未找到"。
+case "$1" in
+  --version)  echo "0.29.2"; exit 0 ;;
+  --atleast-pkgconfig-version) exit 0 ;;
+  --atleast-version*|--exact-version*|--max-version*) exit 1 ;;
+  --exists|--modversion|--cflags|--libs|--libs-only-l|--libs-only-L|--cflags-only-I|--variable=*|--print-errors|--short-errors|--silence-errors) exit 1 ;;
+  *) exit 1 ;;
+esac
