@@ -81,6 +81,15 @@ adb install -r dist/RemoteDesk-v1.0.apk
 | 「目标拒绝连接」 | Windows 未启用远程桌面，或端口不对 |
 | 键盘部分键无效 | 扩展键（方向键等）需要 `VK_EXT_KEY` 标志，见 `KeyMap.java` |
 
+## 许可证
+
+本项目源码采用 [MIT](LICENSE)。
+
+构建时拉取的第三方依赖（FreeRDP / OpenSSL / uriparser 等）及其许可证义务，
+见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+本仓库**不提供 release 产物**，仅提供源码与构建脚本。
+
 ## 文档
 
 - [产品边界与验收标准](docs/product-scope-v1.md)
