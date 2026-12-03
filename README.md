@@ -23,6 +23,7 @@
 ## 功能
 
 - Windows RDP（FreeRDP 3.34.0），NLA / CredSSP + TLS
+- macOS 屏幕共享（LibVNCClient 0.9.15），VNC/RFB 协议
 - 虚拟触控板：相对移动、左键、右键、双指滚动、长按拖动
 - 物理鼠标：指针捕获（无边界卡死）、三键、双轴滚轮
 - 实体键盘：字母、数字、F1–F12、方向/导航键、组合键
@@ -39,7 +40,10 @@
 # 1. 构建 FreeRDP 原生库（仅首次或升级 FreeRDP 时需要）
 bash scripts/build-freerdp.sh
 
-# 2. 构建 APK
+# 2. 构建 VNC 原生库（LibVNCClient + JNI 桥接）
+bash scripts/build-libvnc.sh
+
+# 3. 构建 APK
 bash app/build.sh
 # 产物: app/build/rdp.apk
 ```
@@ -69,7 +73,8 @@ adb install -r dist/RemoteDesk-v1.0.apk
 | 中文依赖系统 IME | 文字经 Android 输入法生成后按 Unicode 发送；拼音组合态不发往远程 |
 | 不支持远程光标同步 | 只向远程当前焦点窗口送文本，不读取远程光标位置 |
 | 无剪贴板 | 有意关闭，避免敏感数据跨设备流动 |
-| Windows only | 不支持 macOS / VNC |
+| VNC 认证有限 | 仅支持 None 与 VNC Authentication；Apple ARD / VeNCrypt 等暂不支持 |
+| VNC 弱网较慢 | 未做 Tight/JPEG 特调与 ContinuousUpdates |
 | arm64-v8a only | 仅适配当前设备 |
 
 ## 排错
@@ -85,12 +90,23 @@ adb install -r dist/RemoteDesk-v1.0.apk
 
 ## 许可证
 
-本项目源码采用 [MIT](LICENSE)。
+本项目源码采用 **GPLv2-or-later**（见 [LICENSE](LICENSE)）。
+
+之所以不是 MIT：macOS 屏幕共享依赖 LibVNCClient，该库只有 GPLv2-or-later 一种授权，
+上游明确说明链接即构成衍生作品。决策记录见
+[ADR-0006](docs/adr/0006-gpl-due-to-libvncclient.md)。
 
 构建时拉取的第三方依赖（FreeRDP / OpenSSL / uriparser 等）及其许可证义务，
 见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 本仓库**不提供 release 产物**，仅提供源码与构建脚本。
+
+## macOS 屏幕共享
+
+Mac 端需手动开启「系统设置 → 通用 → 共享 → 屏幕共享」，并允许 VPN 网段访问 5900 端口。
+
+App 内选择协议 VNC，填写 Mac 的 VPN 内网地址即可。详细边界见
+[docs/mac-vnc.md](docs/mac-vnc.md)。
 
 ## 文档
 

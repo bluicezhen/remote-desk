@@ -267,3 +267,47 @@ Google Play 上架、多用户分发、非 `arm64-v8a` 架构、模拟器优先�
 2. **按码点遍历而非 `char`**：中文和 Emoji 是代理对，按 char 拆分会发出半个字符。
 3. **修饰键原子和弦**：按下与抬起在快捷键执行时一次完成，不在远程端留下可能卡住的修饰键。
 4. **换行单独走 Enter 键**：多数 Windows 应用不接受裸 `U+000A`。
+
+---
+
+## 追加能力：macOS 屏幕共享（VNC，2026-12-03）
+
+在 RDP 之外增加 VNC/RFB 连接路径。设计与边界见 [mac-vnc.md](./mac-vnc.md)。
+
+### 架构调整
+
+`RemoteSession` 改为协议无关：状态机、重连、位图生命周期、输入坐标全部收敛在此，
+协议差异由 `ProtocolClient` 隔离。
+
+```text
+RemoteSession（状态机 / 重连 / 位图 / 光标）
+├── RdpProtocolClient   FreeRDP 3.34.0
+└── VncProtocolClient   LibVNCClient 0.9.15
+```
+
+### 新增文件
+
+| 文件 | 职责 |
+|---|---|
+| `ConnectionConfig` | 协议类型 + 连接参数 |
+| `ProtocolClient` | 协议客户端接口 |
+| `FrameTarget` | 协议写帧的目标缓冲抽象 |
+| `RdpProtocolClient` | FreeRDP 实现（从原 RemoteSession 抽取） |
+| `VncProtocolClient` | LibVNCClient 实现 + 轮询同步 |
+| `VncClient` | JNI 声明与原生库加载兜底 |
+| `VncKeyMap` | Android keycode → X11 KeySym，以及 VK → KeySym |
+| `native/vnc_jni.c` | LibVNCClient 的 JNI 桥接，RFB 循环在 native 线程 |
+| `scripts/build-libvnc.sh` | LibVNC 0.9.15 交叉编译 + JNI 链接 |
+
+### 关键实现决定
+
+1. **RFB 循环放 native 线程**：Java 侧轮询状态与脏标记，避免跨线程反向 JNI 回调。
+2. **像素格式协商为 R/G/B 位于低 24 位**：小端存储后内存序与 `ARGB_8888` 一致，
+   拷贝时一次循环完成 `dst = src | 0xFF000000`，同时补齐 alpha。
+3. **VNC 文本输入受限**：RFB 无 Unicode 通道，只有 ASCII 可直接用 keysym 发送；
+   中文等非 ASCII 字符会明确失败并保留缓冲，不静默丢弃。
+4. **RDP 行为保持不变**：原逻辑整体搬入 `RdpProtocolClient`，仅接口适配。
+
+### 待验证
+
+VNC 侧需要一台开启屏幕共享且可通过 VPN 访问的 Mac 才能完成实机验收。

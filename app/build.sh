@@ -51,6 +51,13 @@ cd "$ROOT"
 echo "==> 打包原生库"
 mkdir -p "$OUT/stage/lib/arm64-v8a"
 cp "$JNI_LIBS"/*.so "$OUT/stage/lib/arm64-v8a/"
+# VNC（LibVNCClient）由 scripts/build-libvnc.sh 产出
+VNC_LIB="$ROOT/jniLibs/arm64-v8a/libvnc-android.so"
+if [ -f "$VNC_LIB" ]; then
+  cp "$VNC_LIB" "$OUT/stage/lib/arm64-v8a/"
+else
+  echo "WARN: 缺少 $VNC_LIB（先运行 scripts/build-libvnc.sh）"
+fi
 cd "$OUT/stage"
 zip -q -X -r "$OUT/base.apk" lib
 cd "$ROOT"

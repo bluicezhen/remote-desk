@@ -16,6 +16,7 @@ final class AppConfig {
     private static final String KEY_PORT = "port";
     private static final String KEY_USER = "user";
     private static final String KEY_SENSITIVITY = "sensitivity";
+    private static final String KEY_PROTOCOL = "protocol";
 
     private AppConfig() {
     }
@@ -36,12 +37,24 @@ final class AppConfig {
         return prefs(ctx).getString(KEY_USER, "");
     }
 
+    /** 协议类型；旧配置没有该字段时按 RDP 处理，升级不失效。 */
+    static ConnectionConfig.Protocol protocol(Context ctx) {
+        String name = prefs(ctx).getString(KEY_PROTOCOL, ConnectionConfig.Protocol.RDP.name());
+        try {
+            return ConnectionConfig.Protocol.valueOf(name);
+        } catch (IllegalArgumentException e) {
+            return ConnectionConfig.Protocol.RDP;
+        }
+    }
+
     static float sensitivity(Context ctx) {
         return prefs(ctx).getFloat(KEY_SENSITIVITY, 1.8f);
     }
 
-    static void save(Context ctx, String host, int port, String user, float sensitivity) {
+    static void save(Context ctx, ConnectionConfig.Protocol protocol, String host, int port,
+                     String user, float sensitivity) {
         prefs(ctx).edit()
+                .putString(KEY_PROTOCOL, protocol.name())
                 .putString(KEY_HOST, host)
                 .putInt(KEY_PORT, port)
                 .putString(KEY_USER, user)

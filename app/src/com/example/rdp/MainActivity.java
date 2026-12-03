@@ -15,6 +15,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
 import android.widget.TextView;
 
 import java.util.Locale;
@@ -42,6 +44,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
     private EditText portInput;
     private EditText userInput;
     private EditText passInput;
+    private Spinner protocolSpinner;
     private TextView sensLabel;
     private SeekBar sensBar;
     private Button connectButton;
@@ -128,6 +131,27 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         statusView.setTextColor(0xFF44DD88);
         statusView.setText("就绪");
 
+        protocolSpinner = new Spinner(this);
+        ArrayAdapter<String> protocolAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item,
+                new String[]{"Windows（RDP）", "macOS（VNC）"});
+        protocolAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        protocolSpinner.setAdapter(protocolAdapter);
+        protocolSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view,
+                                       int position, long id) {
+                ConnectionConfig.Protocol next = position == 1
+                        ? ConnectionConfig.Protocol.VNC
+                        : ConnectionConfig.Protocol.RDP;
+                applyProtocolDefaults(next);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {
+            }
+        });
+
         hostInput = field("主机地址（VPN 内网 IP 或域名）", false);
         portInput = field("端口", false);
         userInput = field("用户名", false);
@@ -165,6 +189,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         disconnectButton.setText("断开");
         disconnectButton.setOnClickListener(v -> stopConnection("已断开"));
 
+        configSection.addView(protocolSpinner);
         configSection.addView(hostInput);
         configSection.addView(portInput);
         configSection.addView(userInput);
@@ -309,7 +334,24 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         return Math.max(0, Math.min(35, Math.round((s - 0.5f) * 10f)));
     }
 
+    private ConnectionConfig.Protocol currentProtocol() {
+        return protocolSpinner != null && protocolSpinner.getSelectedItemPosition() == 1
+                ? ConnectionConfig.Protocol.VNC
+                : ConnectionConfig.Protocol.RDP;
+    }
+
+    /** 切换协议时同步端口默认值；只覆盖仍处于默认端口的场景。 */
+    private void applyProtocolDefaults(ConnectionConfig.Protocol protocol) {
+        String port = portInput.getText().toString().trim();
+        int target = ConnectionConfig.defaultPort(protocol);
+        if (port.isEmpty() || port.equals("3389") || port.equals("5900")) {
+            portInput.setText(String.valueOf(target));
+        }
+    }
+
     private void loadConfig() {
+        ConnectionConfig.Protocol saved = AppConfig.protocol(this);
+        protocolSpinner.setSelection(saved == ConnectionConfig.Protocol.VNC ? 1 : 0, false);
         hostInput.setText(AppConfig.host(this));
         portInput.setText(String.valueOf(AppConfig.port(this)));
         userInput.setText(AppConfig.user(this));
@@ -326,7 +368,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         } catch (NumberFormatException e) {
             port = 3389;
         }
-        AppConfig.save(this, hostInput.getText().toString().trim(), port,
+        AppConfig.save(this, currentProtocol(), hostInput.getText().toString().trim(), port,
                 userInput.getText().toString().trim(), sensitivity);
     }
 
@@ -401,8 +443,12 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         String user = userInput.getText().toString().trim();
         String pass = passInput.getText().toString();
 
-        if (host.isEmpty() || user.isEmpty()) {
-            setStatus("请填写主机地址和用户名");
+        ConnectionConfig.Protocol protocol = currentProtocol();
+        // VNC 经典认证只用密码，不强制用户名
+        if (host.isEmpty() || (user.isEmpty() && protocol == ConnectionConfig.Protocol.RDP)) {
+            setStatus(protocol == ConnectionConfig.Protocol.RDP
+                    ? "请填写主机地址和用户名"
+                    : "请填写主机地址");
             return;
         }
         int port;
@@ -433,7 +479,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         }
 
         saveConfig();
-        session.connect(host, port, user, pass, 1920, 1080);
+        session.connect(new ConnectionConfig(protocol, host, port, user, pass));
     }
 
     private void stopConnection(String reason) {
