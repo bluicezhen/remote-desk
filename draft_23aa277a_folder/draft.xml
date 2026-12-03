@@ -1,0 +1,175 @@
+<title>函数计算 FC 创建与日志绑定手册</title>
+<callout emoji="✅" background-color="light-green" border-color="green">
+<p><b>一句话做法</b>：别用控制台的"开启日志功能"，改用 CLI 先把日志 Project 建到 QE 资源组，再用一条命令把函数和日志一起建出来。全程不需要找管理员加权限。</p>
+</callout>
+<p>适用：账号 <code>1030727231236447</code>、地域 <code>us-west-1</code>（美国硅谷）、资源组 QE / 软件测试部 <code>rg-aek6b2takltxscq</code>。</p>
+<h1 seq="auto">为什么会报"没有权限创建日志服务 Project"</h1>
+<p>控制台建函数时打开"日志功能"，它会自动去建一个 <code>serverless-us-west-1-*</code> 的 SLS Project。这个请求<b>不带资源组</b>，于是项目落进账号的 default 资源组 <code>rg-acfmvtdvnrrgsxy</code>。</p>
+<p>而 QE 组的日志权限只授在 QE 资源组这个维度，两个资源组对不上，RAM 就判定"没有任何 Allow 命中"，于是报错：</p>
+<pre lang="text"><code>Unauthorized: denied by sts or ram, action: log:CreateProject,
+resource: acs:log:us-west-1:1030727231236447:project/serverless-us-west-1-...</code></pre>
+<p>关键点：<b>不是没授权，是授权的作用域和日志项目的落点不是同一个资源组。</b>资源组级授权按"资源最终落在哪个组"计算，不按"操作时选了哪个组"计算。</p>
+<table>
+<thead>
+<tr><th background-color="light-gray"><p>动作</p></th><th background-color="light-gray"><p>资源落到</p></th><th background-color="light-gray"><p>评估用的资源组</p></th><th background-color="light-gray"><p>结果</p></th></tr>
+</thead>
+<tbody>
+<tr><td><p>建 FC 函数</p></td><td><p>QE 资源组</p></td><td><p><code>rg-aek6b2takltxscq</code></p></td><td><p>有权限</p></td></tr>
+<tr><td><p>自动建日志 Project</p></td><td><p>default 资源组</p></td><td><p><code>rg-acfmvtdvnrrgsxy</code></p></td><td><p>无权限</p></td></tr>
+</tbody>
+</table>
+<p>绕开的办法就是把日志 Project <b>显式建到 QE 资源组</b>，再让函数指向它：建 Project 的 API 支持 <code>resourceGroupId</code> 参数，绑定则走 FC 权限，完全不碰 <code>log:CreateProject</code>。</p>
+<h1 seq="auto">环境准备</h1>
+<h2 seq="auto">安装 CLI</h2>
+<pre lang="bash"><code># macOS
+brew install aliyun-cli
+
+# Linux / macOS 通用
+curl -sL https://aliyuncli.alicdn.com/install.sh | bash
+
+# Windows：下载 https://github.com/aliyun/aliyun-cli/releases 里的 windows-amd64.zip
+# 解压后把 aliyun.exe 所在目录加入 PATH</code></pre>
+<h2 seq="auto">登录并校验身份</h2>
+<pre lang="bash"><code># 用浏览器授权登录，不需要自己配 AccessKey
+aliyun configure --mode OAuth
+
+# 确认 AccountId 是 1030727231236447
+aliyun sts GetCallerIdentity</code></pre>
+<h1 seq="auto">创建函数并绑定日志</h1>
+<p>按顺序执行下面几步。Project、LogStore、索引只在第一次需要建；重复执行会报 AlreadyExist，忽略即可。</p>
+<h2 seq="auto">建日志 Project（必须指定 QE 资源组）</h2>
+<pre lang="bash"><code>aliyun sls create-project \
+  --project-name serverless-qe-us-west-1 \
+  --description "FC function logs (QE resource group)" \
+  --resource-group-id rg-aek6b2takltxscq \
+  --region us-west-1</code></pre>
+<callout emoji="⚠️" background-color="light-red" border-color="red">
+<p><code>--resource-group-id</code> 是整件事的命门。漏掉这个参数，Project 就会落到 default 组，然后报一开始那个错。</p>
+</callout>
+<h2 seq="auto">建 LogStore</h2>
+<pre lang="bash"><code>aliyun sls create-log-store \
+  --project serverless-qe-us-west-1 \
+  --logstore-name default-logs \
+  --ttl 30 --shard-count 2 \
+  --region us-west-1</code></pre>
+<h2 seq="auto">建全文本索引</h2>
+<pre lang="bash"><code>aliyun sls create-index \
+  --project serverless-qe-us-west-1 --logstore default-logs \
+  --line '{"chn":false,"caseSensitive":false,"token":[","," ",";","=","(",")","[","]","{","}",":"]}' \
+  --region us-west-1</code></pre>
+<p>不建索引日志照样能写进去，但控制台"实时日志"页面查询会失败，这步别省。</p>
+<h2 seq="auto">建函数并绑定日志</h2>
+<pre lang="bash"><code>aliyun fc create-function \
+  --region us-west-1 \
+  --function-name gui_gu3 \
+  --runtime python3.10 \
+  --handler fanyi.handler \
+  --code zipFile=/绝对路径/gui_gu3.zip \
+  --memory-size 512 --cpu 0.5 --disk-size 512 --timeout 3600 \
+  --resource-group-id rg-aek6b2takltxscq \
+  --log-config project=serverless-qe-us-west-1 logstore=default-logs \
+               enableRequestMetrics=true enableInstanceMetrics=true</code></pre>
+<p><code>--resource-group-id</code> 决定函数归属，<code>--log-config</code> 决定日志绑定，两者缺一不可。一条命令同时配好，不用建完再补日志。</p>
+<h1 seq="auto">批量创建</h1>
+<p>准备一个 Tab 分隔的清单（注意不是空格），每行一个函数：</p>
+<pre lang="text"><code># 函数名	代码包	handler	runtime	内存MB	vCPU
+gui_gu3	./build/gui_gu3.zip	fanyi.handler	python3.10	512	0.5
+gui_gu4	./build/gui_gu4.zip	main.handler	python3.10	1024	1</code></pre>
+<p>所有函数共用同一个 Project 和 LogStore，日志里带函数名可以区分。需要按函数隔离日志时，给每个函数换一个 LogStore 名即可。</p>
+<pre lang="bash"><code>while IFS=$'\t' read -r fn zip handler runtime mem cpu; do
+  case "$fn" in ''|'#'*) continue ;; esac
+  aliyun fc create-function --region us-west-1 \
+    --function-name "$fn" --runtime "${runtime:-python3.10}" --handler "$handler" \
+    --code zipFile="$zip" --memory-size "${mem:-512}" --cpu "${cpu:-0.5}" \
+    --disk-size 512 --timeout 3600 \
+    --resource-group-id rg-aek6b2takltxscq \
+    --log-config project=serverless-qe-us-west-1 logstore=default-logs \
+                 enableRequestMetrics=true enableInstanceMetrics=true
+done &lt; functions.tsv</code></pre>
+<h1 seq="auto">验收</h1>
+<pre lang="bash"><code>aliyun fc get-function --function-name gui_gu3 --region us-west-1 \
+  --cli-query '{rg:resourceGroupId, proj:logConfig.project, ls:logConfig.logstore}'</code></pre>
+<p>期望输出：</p>
+<pre lang="json"><code>{ "rg": "rg-aek6b2takltxscq", "proj": "serverless-qe-us-west-1", "ls": "default-logs" }</code></pre>
+<p>再确认日志 Project 落对了资源组：</p>
+<pre lang="bash"><code>aliyun sls get-project --project serverless-qe-us-west-1 --region us-west-1 \
+  --cli-query '{name:projectName, rg:resourceGroupId}'</code></pre>
+<p><code>rg</code> 必须是 <code>rg-aek6b2takltxscq</code>。最后到控制台函数详情页点"实时日志"，能看到输出就算全通。</p>
+<h1 seq="auto">排错速查</h1>
+<table>
+<thead>
+<tr><th background-color="light-gray"><p>报错</p></th><th background-color="light-gray"><p>真实原因</p></th><th background-color="light-gray"><p>处理</p></th></tr>
+</thead>
+<tbody>
+<tr><td><p><code>Unauthorized ... log:CreateProject</code></p></td><td><p>建 Project 时漏了 <code>--resource-group-id</code>，项目落到 default 组</p></td><td><p>带参数重建，并确认 Project 的 <code>resourceGroupId</code></p></td></tr>
+<tr><td><p><code>AccessDenied ... fc:CreateFunction</code></p></td><td><p>建函数时漏了 <code>--resource-group-id</code></p></td><td><p>补上参数重试</p></td></tr>
+<tr><td><p>日志能写，"实时日志"查不出内容</p></td><td><p>LogStore 没建索引</p></td><td><p>回到建索引那一步</p></td></tr>
+<tr><td><p><code>ProjectAlreadyExist</code> / <code>LogStoreAlreadyExist</code></p></td><td><p>资源已存在</p></td><td><p>忽略，继续</p></td></tr>
+<tr><td><p>提示未登录或账号不对</p></td><td><p>OAuth 会话过期</p></td><td><p>重新 <code>aliyun configure --mode OAuth</code></p></td></tr>
+</tbody>
+</table>
+<h1 seq="auto">红线</h1>
+<ul>
+<li>不要用控制台的"开启日志功能 / 自动配置日志"，一定再次报错，它就是问题源头。</li>
+<li>不要动 default 资源组 <code>rg-acfmvtdvnrrgsxy</code> 下的任何 SLS 资源，尤其是 <code>actiontrail-log-*</code> 审计日志。</li>
+<li>不要自行修改 RAM 策略或授权。权限不够就反馈，不要尝试绕过。</li>
+<li>建 Project 和建函数这两处都必须带 <code>--resource-group-id</code>，缺一处就回到原点。</li>
+</ul>
+<h1 seq="auto">附录：一键脚本</h1>
+<p>把下面内容存成 <code>create-fc-with-log.sh</code>，<code>chmod +x</code> 后执行 <code>./create-fc-with-log.sh 函数名 代码包.zip handler</code>。脚本做了幂等检查和建完自校验。</p>
+<pre lang="bash"><code>#!/usr/bin/env bash
+set -euo pipefail
+REGION=us-west-1
+RG=rg-aek6b2takltxscq
+PROJECT=serverless-qe-us-west-1
+LOGSTORE=default-logs
+IDX='{"chn":false,"caseSensitive":false,"token":[","," ",";","=","(",")","[","]","{","}",":"]}'
+
+# 身份预检
+ACC=$(aliyun sts GetCallerIdentity --cli-query AccountId | tr -d '"')
+[ "$ACC" = "1030727231236447" ] || { echo "账号不对: $ACC"; exit 1; }
+
+# 幂等创建 Project / LogStore / 索引
+aliyun sls get-project --project "$PROJECT" --region "$REGION" &gt;/dev/null 2&gt;&amp;1 ||
+  aliyun sls create-project --project-name "$PROJECT" --description "FC logs" \
+    --resource-group-id "$RG" --region "$REGION"
+
+aliyun sls get-log-store --project "$PROJECT" --logstore "$LOGSTORE" --region "$REGION" &gt;/dev/null 2&gt;&amp;1 ||
+  aliyun sls create-log-store --project "$PROJECT" --logstore-name "$LOGSTORE" \
+    --ttl 30 --shard-count 2 --region "$REGION"
+
+aliyun sls get-index --project "$PROJECT" --logstore "$LOGSTORE" --region "$REGION" &gt;/dev/null 2&gt;&amp;1 ||
+  aliyun sls create-index --project "$PROJECT" --logstore "$LOGSTORE" \
+    --line "$IDX" --region "$REGION"
+
+# 建函数并绑定日志
+fn=$1; zip=$2; handler=$3
+runtime=${4:-python3.10}; mem=${5:-512}; cpu=${6:-0.5}
+aliyun fc create-function --region "$REGION" --function-name "$fn" \
+  --runtime "$runtime" --handler "$handler" --code zipFile="$zip" \
+  --memory-size "$mem" --cpu "$cpu" --disk-size 512 --timeout 3600 \
+  --resource-group-id "$RG" \
+  --log-config project="$PROJECT" logstore="$LOGSTORE" \
+               enableRequestMetrics=true enableInstanceMetrics=true
+
+# 建完自校验
+aliyun fc get-function --function-name "$fn" --region "$REGION" \
+  --cli-query '{rg:resourceGroupId, proj:logConfig.project, ls:logConfig.logstore}'</code></pre>
+<h1 seq="auto">附录：给 AI 助手的提示词</h1>
+<p>如果用 Codex、Claude Code 这类工具代跑，把下面这段连同本页一起喂给它，可以避免它自己发明参数：</p>
+<pre lang="text"><code>用 aliyun CLI 创建 FC 3.0 函数，每个函数都要绑定 SLS 日志。固定参数不可改动：
+region=us-west-1，account=1030727231236447，资源组 rg-aek6b2takltxscq，
+SLS Project=serverless-qe-us-west-1，LogStore=default-logs（ttl 30、2 分片）。
+
+硬性要求：
+1. 创建 SLS Project 必须带 --resource-group-id rg-aek6b2takltxscq，漏了会落到
+   default 资源组并报 Unauthorized: log:CreateProject。
+2. 禁止使用控制台"自动配置日志"；只允许 CLI 先建 Project 再绑定 logConfig。
+3. 禁止改动 default 资源组 rg-acfmvtdvnrrgsxy 下的任何资源。
+4. 禁止修改 RAM 策略；权限不足就停下汇报。
+5. 所有创建必须幂等，已存在的资源跳过，不要因 AlreadyExist 中断批量。
+
+每个函数创建后必须回读校验：
+aliyun fc get-function --function-name &lt;名字&gt; --region us-west-1 \
+  --cli-query '{rg:resourceGroupId, proj:logConfig.project}'
+要求 rg=rg-aek6b2takltxscq 且 proj=serverless-qe-us-west-1，否则视为失败。</code></pre>

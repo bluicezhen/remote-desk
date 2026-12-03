@@ -173,6 +173,8 @@ public class RemoteSession implements LibFreeRDP.Listener {
                 "/p:" + password,
                 "/size:" + fbWidth + "x" + fbHeight,
                 "/bpp:32",
+                // 文字面板依赖 Unicode 输入通道
+                "/kbd:unicode:on",
                 "/gdi:sw",
                 "/network:auto",
                 "/cert:ignore",
@@ -337,6 +339,88 @@ public class RemoteSession implements LibFreeRDP.Listener {
         }
         flags |= (amount & 0x1FF);
         LibFreeRDP.freerdp_send_cursor_event(inst, cursorX, cursorY, flags);
+    }
+
+    /** 直接发送 Windows 虚拟键码（供快捷键与修饰键使用）。 */
+    public void sendVirtualKey(int vk, boolean down) {
+        long inst = instance;
+        if (inst == 0 || state != State.CONNECTED) return;
+        LibFreeRDP.freerdp_send_key_event(inst, vk, down);
+    }
+
+    /**
+     * 发送一组按键和弦，例如 Ctrl+C 传 {VK_CONTROL, VK_C}。
+     * 按下顺序为正序，抬起为逆序，符合真实键盘行为。
+     */
+    public void sendChord(int... vkCodes) {
+        if (vkCodes == null || vkCodes.length == 0) return;
+        if (!acceptsInput()) return;
+        for (int vk : vkCodes) sendVirtualKey(vk, true);
+        for (int i = vkCodes.length - 1; i >= 0; i--) sendVirtualKey(vkCodes[i], false);
+    }
+
+    /** 远程端是否支持 Unicode 文本输入。 */
+    public boolean isUnicodeInputSupported() {
+        long inst = instance;
+        if (inst == 0) return false;
+        try {
+            return LibFreeRDP.freerdp_is_unicode_input_supported(inst);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 把一段文本作为 Unicode 逐个码点发送到远程当前焦点窗口。
+     *
+     * 按码点而非 char 遍历：中文、Emoji 都可能是代理对，
+     * 按 char 拆开会送出半个字符。
+     *
+     * @return 全部发送成功返回 true；任一步失败立即返回 false，调用方应保留缓冲内容。
+     */
+    public boolean sendUnicodeText(String text) {
+        long inst = instance;
+        if (inst == 0 || state != State.CONNECTED) return false;
+        if (text == null || text.isEmpty()) return true;
+        if (!isUnicodeInputSupported()) {
+            Log.w(TAG, "unicode input not supported by session");
+            return false;
+        }
+
+        int i = 0;
+        int sent = 0;
+        while (i < text.length()) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+
+            // 换行统一发回车键：多数 Windows 应用不接受裸 U+000A
+            if (cp == '\n') {
+                sendVirtualKey(0x0D, true);
+                sendVirtualKey(0x0D, false);
+                sent++;
+                continue;
+            }
+            if (cp == '\r') continue;
+
+            if (!LibFreeRDP.freerdp_send_unicodekey_event(inst, cp, true)
+                    || !LibFreeRDP.freerdp_send_unicodekey_event(inst, cp, false)) {
+                Log.e(TAG, "sendUnicodeText failed at offset " + i + " (sent " + sent + ")");
+                return false;
+            }
+            sent++;
+
+            // 少量让出，避免一次性灌满事件队列导致界面卡顿
+            if ((sent & 0x3F) == 0) {
+                try {
+                    Thread.sleep(4);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        Log.i(TAG, "sendUnicodeText: " + sent + " code points");
+        return true;
     }
 
     public void sendKey(int androidKeyCode, boolean down) {

@@ -47,6 +47,13 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
     private Button connectButton;
     private Button disconnectButton;
     private TouchPadView padView;
+    private InputPanelView inputPanel;
+    private Button keyboardToggle;
+    private LinearLayout configSection;
+    private ScrollView configScroller;
+    private LinearLayout.LayoutParams configParams;
+    private LinearLayout.LayoutParams padParams;
+    private LinearLayout.LayoutParams panelParams;
 
     private float sensitivity = 1.8f;
     private boolean allowHeadless = false;
@@ -65,6 +72,23 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         @Override
         public void onCursorPulse() {
             if (presentation != null) presentation.pulseCursor();
+        }
+    };
+
+    private final InputPanelView.Host inputHost = new InputPanelView.Host() {
+        @Override
+        public RemoteSession session() {
+            return session;
+        }
+
+        @Override
+        public void onStatus(String message) {
+            setStatus(message);
+        }
+
+        @Override
+        public void onHidePanel() {
+            setInputPanelVisible(false);
         }
     };
 
@@ -90,10 +114,14 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
     // ------------------------------------------------------------------ UI
 
     private void buildUi() {
-        ScrollView root = new ScrollView(this);
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF101014);
+
+        // 配置区：连接后自动隐藏，把空间让给触控板与输入面板
+        configSection = new LinearLayout(this);
+        configSection.setOrientation(LinearLayout.VERTICAL);
+        configSection.setPadding(dp(16), dp(8), dp(16), dp(8));
 
         statusView = new TextView(this);
         statusView.setTextSize(13);
@@ -137,39 +165,69 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
         disconnectButton.setText("断开");
         disconnectButton.setOnClickListener(v -> stopConnection("已断开"));
 
+        configSection.addView(hostInput);
+        configSection.addView(portInput);
+        configSection.addView(userInput);
+        configSection.addView(passInput);
+        configSection.addView(sensLabel);
+        configSection.addView(sensBar);
+        configSection.addView(connectButton);
+        configSection.addView(disconnectButton);
+
+        statusView.setPadding(dp(16), dp(8), dp(16), dp(4));
+        root.addView(statusView);
+
+        configScroller = new ScrollView(this);
+        configScroller.addView(configSection);
+        configParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(configScroller, configParams);
+
+        // 触控板
+        padView = new TouchPadView(this, padHost);
+        padView.setSensitivity(sensitivity);
+        padParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(padView, padParams);
+
+        // 输入面板（默认隐藏）
+        inputPanel = new InputPanelView(this, inputHost);
+        panelParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.5f);
+        inputPanel.setVisibility(View.GONE);
+        root.addView(inputPanel, panelParams);
+
+        // 底部操作条
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setPadding(dp(8), dp(4), dp(8), dp(8));
+
+        keyboardToggle = new Button(this);
+        keyboardToggle.setText("键盘");
+        keyboardToggle.setAllCaps(false);
+        keyboardToggle.setEnabled(false);
+        keyboardToggle.setOnClickListener(v ->
+                setInputPanelVisible(inputPanel.getVisibility() != View.VISIBLE));
+
         Button leftClick = new Button(this);
         leftClick.setText("左键");
+        leftClick.setAllCaps(false);
         leftClick.setOnClickListener(v -> clickButton(LibFreeRDP.PTRFLAGS_LBUTTON));
 
         Button rightClick = new Button(this);
         rightClick.setText("右键");
+        rightClick.setAllCaps(false);
         rightClick.setOnClickListener(v -> clickButton(LibFreeRDP.PTRFLAGS_RBUTTON));
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.addView(leftClick,
+        bottomBar.addView(keyboardToggle,
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        buttons.addView(rightClick,
+        bottomBar.addView(leftClick,
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        bottomBar.addView(rightClick,
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(bottomBar);
 
-        padView = new TouchPadView(this, padHost);
-        padView.setSensitivity(sensitivity);
-
-        column.addView(statusView);
-        column.addView(hostInput);
-        column.addView(portInput);
-        column.addView(userInput);
-        column.addView(passInput);
-        column.addView(sensLabel);
-        column.addView(sensBar);
-        column.addView(connectButton);
-        column.addView(disconnectButton);
-        column.addView(buttons);
-        column.addView(padView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
-
-        root.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        root.addView(column);
+        setContentView(root);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top;
             int bottom;
@@ -185,9 +243,51 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
             v.setPadding(0, top, 0, bottom);
             return WindowInsets.CONSUMED;
         });
-
-        setContentView(root);
         root.requestApplyInsets();
+
+        applyLayoutForState(RemoteSession.State.IDLE);
+    }
+
+    /** 按会话状态决定配置区与触控板的可见性。 */
+    private void applyLayoutForState(RemoteSession.State state) {
+        boolean idle = state == RemoteSession.State.IDLE;
+        // 按钮可用性也随状态刷新，避免初始状态下「断开」可点
+        if (connectButton != null) connectButton.setEnabled(idle);
+        if (disconnectButton != null) disconnectButton.setEnabled(!idle);
+        if (passInput != null) passInput.setEnabled(idle);
+        configScroller.setVisibility(idle ? View.VISIBLE : View.GONE);
+        // 未连接时触控板没有意义，把空间留给配置
+        padView.setVisibility(idle ? View.GONE : View.VISIBLE);
+        keyboardToggle.setEnabled(!idle);
+        if (idle && inputPanel.getVisibility() == View.VISIBLE) {
+            setInputPanelVisible(false);
+        }
+        applyPanelWeights();
+    }
+
+    private void setInputPanelVisible(boolean visible) {
+        if (inputPanel == null) return;
+        inputPanel.setVisibility(visible ? View.VISIBLE : View.GONE);
+        keyboardToggle.setSelected(visible);
+        keyboardToggle.setText(visible ? "收起键盘" : "键盘");
+        if (visible) {
+            inputPanel.focusBuffer();
+        } else {
+            inputPanel.onPanelHidden();
+        }
+        applyPanelWeights();
+    }
+
+    /** 面板打开时触控板约占 40%、面板约占 60%；关闭时触控板占满。 */
+    private void applyPanelWeights() {
+        boolean panelVisible = inputPanel != null && inputPanel.getVisibility() == View.VISIBLE;
+        padParams.weight = 1f;
+        panelParams.weight = 1.5f;
+        padParams.height = 0;
+        panelParams.height = 0;
+        if (padView != null) padView.setLayoutParams(padParams);
+        if (inputPanel != null) inputPanel.setLayoutParams(panelParams);
+        Log.d(TAG, "panel visible=" + panelVisible);
     }
 
     private EditText field(String hint, boolean password) {
@@ -402,6 +502,8 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
 
         @Override
         public void onStateChanged(RemoteSession.State state) {
+            applyLayoutForState(state);
+            if (inputPanel != null) inputPanel.onSessionStateChanged(state);
             boolean idle = state == RemoteSession.State.IDLE;
             connectButton.setEnabled(idle);
             disconnectButton.setEnabled(!idle);
@@ -432,6 +534,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
 
         @Override
         public void onSessionEnded(String reason) {
+            if (inputPanel != null) inputPanel.onSessionEnded();
             releasePointerCapture();
             DesktopPresentation p = presentation;
             presentation = null;
@@ -484,7 +587,12 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
     public boolean dispatchKeyEvent(KeyEvent event) {
         // 连接期间所有实体按键一律转发给远程桌面。
         // 不能判断焦点是否为 EditText —— 连接后焦点常常仍停在密码框上。
-        if (session.acceptsInput()) {
+        // 输入面板打开且编辑框持焦时，实体键盘用于本地编辑（更符合直觉）；
+        // 其余情况一律转发给远程桌面。
+        boolean editingLocally = inputPanel != null
+                && inputPanel.getVisibility() == View.VISIBLE
+                && inputPanel.hasEditFocus();
+        if (!editingLocally && session.acceptsInput()) {
             int action = event.getAction();
             if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
                 session.sendKey(event.getKeyCode(), action == KeyEvent.ACTION_DOWN);
@@ -498,6 +606,7 @@ public class MainActivity extends Activity implements DisplayManager.DisplayList
     protected void onDestroy() {
         displayManager.unregisterDisplayListener(this);
         releasePointerCapture();
+        if (inputPanel != null) inputPanel.releaseModifiers();
         if (presentation != null) {
             try {
                 presentation.dismiss();

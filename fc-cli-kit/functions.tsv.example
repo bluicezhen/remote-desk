@@ -1,0 +1,5 @@
+# 批量创建清单（Tab 分隔，不是空格！注释行以 # 开头会被跳过）
+# 函数名<TAB>代码包<TAB>handler<TAB>runtime<TAB>内存MB<TAB>vCPU
+gui_gu3	./build/gui_gu3.zip	fanyi.handler	python3.10	512	0.5
+gui_gu4	./build/gui_gu4.zip	fanyi.handler	python3.10	1024	1
+gui_gu5	./build/gui_gu5.zip	app.handler	python3.12	512	0.5

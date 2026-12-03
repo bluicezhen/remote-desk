@@ -1,0 +1,1 @@
+{"audience":"测试同事（RAM 用户 ex_dafu.wang，需要自行创建 FC 函数并绑定日志）","reader_task":"照着步骤绕开控制台的权限报错，用 CLI 把函数建出来并绑定日志，之后能批量创建","presentation_mode":"normal","visual_plan":{"reason":"内容以可复制的命令和参数对照为主，用表格承载排错映射与参数对照即可，无需图示","blocks":[]}}
